@@ -101,8 +101,8 @@ class LlmService(
         try {
             while (!source.exhausted()) {
                 val line = source.readUtf8Line() ?: continue
-                if (!line.startsWith("data: ")) continue
-                val data = line.removePrefix("data: ").trim()
+                if (!line.startsWith("data:")) continue
+                val data = line.removePrefix("data:").trim()
                 if (data == "[DONE]") break
 
                 val chunk = parseStreamChunk(data, config.model.provider)
@@ -122,21 +122,34 @@ class LlmService(
 
     // ── Request building ────────────────────────────────────────────────────
 
+    internal fun resolveOpenAiChatCompletionsUrl(rawBaseUrl: String?): String {
+        val trimmed = rawBaseUrl?.trim()?.trimEnd('/').orEmpty()
+        if (trimmed.isBlank()) return "https://api.openai.com/v1/chat/completions"
+        if (trimmed.endsWith("/chat/completions")) return trimmed
+        if (trimmed.equals("https://api.mistral.ai", ignoreCase = true) ||
+            trimmed.equals("http://api.mistral.ai", ignoreCase = true)
+        ) {
+            return "$trimmed/v1/chat/completions"
+        }
+        return "$trimmed/chat/completions"
+    }
+
     private fun buildRequest(
         config: LlmConfig,
         messages: List<LlmMessage>,
         stream: Boolean
     ): Request {
+        val modelId = config.model.modelId.trim()
+        val apiKey = config.apiKey.trim()
         val (url, body) = when (config.model.provider) {
             LlmProvider.OPENAI, LlmProvider.OPENAI_COMPATIBLE -> {
-                val baseUrl = config.model.baseUrl ?: "https://api.openai.com/v1"
                 val allMessages = mutableListOf<LlmMessage>()
                 config.systemPrompt?.let { allMessages.add(LlmMessage("system", it)) }
                 allMessages.addAll(messages)
 
-                "$baseUrl/chat/completions" to json.encodeToString(
+                resolveOpenAiChatCompletionsUrl(config.model.baseUrl) to json.encodeToString(
                     OpenAiRequest(
-                        model = config.model.modelId,
+                        model = modelId,
                         messages = allMessages,
                         maxTokens = config.maxTokens,
                         temperature = config.temperature,
@@ -145,14 +158,15 @@ class LlmService(
                 )
             }
             LlmProvider.ANTHROPIC -> {
-                val baseUrl = config.model.baseUrl ?: "https://api.anthropic.com/v1"
+                val baseUrl = (config.model.baseUrl?.trim()?.trimEnd('/') ?: "https://api.anthropic.com/v1")
+                    .ifBlank { "https://api.anthropic.com/v1" }
                 val apiMessages = messages.filter { it.role != "system" }.map {
                     AnthropicMessage(role = it.role, content = it.content)
                 }
 
                 "$baseUrl/messages" to json.encodeToString(
                     AnthropicRequest(
-                        model = config.model.modelId,
+                        model = modelId,
                         maxTokens = config.maxTokens,
                         messages = apiMessages,
                         system = config.systemPrompt,
@@ -162,14 +176,15 @@ class LlmService(
                 )
             }
             LlmProvider.OLLAMA -> {
-                val baseUrl = config.model.baseUrl ?: "http://localhost:11434"
+                val baseUrl = (config.model.baseUrl?.trim()?.trimEnd('/') ?: "http://localhost:11434")
+                    .ifBlank { "http://localhost:11434" }
                 val allMessages = mutableListOf<LlmMessage>()
                 config.systemPrompt?.let { allMessages.add(LlmMessage("system", it)) }
                 allMessages.addAll(messages)
 
                 "$baseUrl/api/chat" to json.encodeToString(
                     OllamaRequest(
-                        model = config.model.modelId,
+                        model = modelId,
                         messages = allMessages,
                         stream = stream,
                         options = OllamaOptions(
@@ -188,9 +203,9 @@ class LlmService(
         // Auth headers per provider
         when (config.model.provider) {
             LlmProvider.OPENAI, LlmProvider.OPENAI_COMPATIBLE ->
-                requestBuilder.addHeader("Authorization", "Bearer ${config.apiKey}")
+                requestBuilder.addHeader("Authorization", "Bearer $apiKey")
             LlmProvider.ANTHROPIC -> {
-                requestBuilder.addHeader("x-api-key", config.apiKey)
+                requestBuilder.addHeader("x-api-key", apiKey)
                 requestBuilder.addHeader("anthropic-version", "2023-06-01")
             }
             LlmProvider.OLLAMA -> { /* no auth needed */ }
@@ -242,7 +257,7 @@ class LlmService(
         return LlmCompletion(
             text = text,
             model = config.model.modelId,
-            provider = LlmProvider.OPENAI,
+            provider = config.model.provider,
             promptTokens = usage?.promptTokens ?: 0,
             completionTokens = usage?.completionTokens ?: 0,
             finishReason = choice?.finishReason,

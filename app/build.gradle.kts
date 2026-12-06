@@ -17,6 +17,7 @@ android {
         targetSdk = 35
         versionCode = 124
         versionName = "12.3.1"
+        manifestPlaceholders["appLabel"] = "赛博算命"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
@@ -30,6 +31,11 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            manifestPlaceholders["appLabel"] = "赛博算命 Debug"
+        }
         release {
             isMinifyEnabled = true
             signingConfig = signingConfigs.getByName("release")

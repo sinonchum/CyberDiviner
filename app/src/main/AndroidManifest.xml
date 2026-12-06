@@ -15,7 +15,7 @@
         android:allowBackup="false"
         android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"
-        android:label="赛博算命"
+        android:label="${appLabel}"
         android:supportsRtl="true"
         android:theme="@style/Theme.CyberDiviner">
 
