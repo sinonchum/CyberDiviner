@@ -10,6 +10,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -17,6 +20,7 @@ import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.TimeZone
+import java.util.concurrent.TimeUnit
 
 /**
  * Manages offline model download, storage, and deletion.
@@ -42,12 +46,22 @@ class ModelManager(private val context: Context) {
         // ── Multi-source URLs ──────────────────────────────────────────────
         private const val BASE_REPO_ID = "MiCkSoftware/Gemma3-1B-IT-LiteRT"
         private const val BASE_FILE_PATH = "gemma3-1b-it-int4.task"
-        private const val TUNED_REPO_ID = "Sinonchum/cyberdiviner-gemma-3-1b"
+        private const val TUNED_REPO_ID = "sinonchum/cyberdiviner-gemma-3-1b"
         private const val TUNED_FILE_PATH = "gemma3_1b_int4.task"
-        private const val BASE_MODEL_SIZE_BYTES = 606_000_000L
-        private const val BASE_MODEL_SIZE_DISPLAY = "~578 MB"
+        private const val BASE_MODEL_SIZE_BYTES = 554_661_243L
+        private const val BASE_MODEL_SIZE_DISPLAY = "~529 MB"
         private const val TUNED_MODEL_SIZE_BYTES = MODEL_SIZE_BYTES
         private const val TUNED_MODEL_SIZE_DISPLAY = MODEL_SIZE_DISPLAY
+
+        private val downloadClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .connectTimeout(30, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .writeTimeout(30, TimeUnit.SECONDS)
+                .build()
+        }
 
         /** Quick timezone heuristic — no network needed. */
         private fun isLikelyChinaTimezone(): Boolean {
@@ -183,6 +197,9 @@ class ModelManager(private val context: Context) {
     @Volatile
     private var cancelled = false
 
+    @Volatile
+    private var activeCall: Call? = null
+
     // ── Path helpers ──────────────────────────────────────────────────────
 
     private val modelDir: File
@@ -253,61 +270,92 @@ class ModelManager(private val context: Context) {
             }
         }
 
-        val errorMsg = if (cancelled) "下载已取消"
-        else "所有下载源均失败:\n${errors.joinToString("\n")}"
+        val errorMsg = if (cancelled) {
+            "下载已取消"
+        } else {
+            val missingTunedHint = if (
+                variant == OfflineModelVariant.CYBERDIVINER_GEMMA_3_1B &&
+                errors.all { it.contains("HTTP 404") }
+            ) {
+                "\n提示：仓库 ${variant.repoId} 尚未上传 ${variant.filePath}，可先切换上方「Gemma 3 1B」下载或使用「导入本地模型」。"
+            } else {
+                ""
+            }
+            "所有下载源均失败:\n${errors.joinToString("\n")}$missingTunedHint"
+        }
         Log.e(TAG, errorMsg)
         _state.value = ModelState.Error(errorMsg)
     }
 
-    private fun downloadFromSource(source: ModelSource, hfToken: String?) {
+    private fun downloadFromSource(
+        source: ModelSource,
+        hfToken: String?,
+        allowRetryOn416: Boolean = true
+    ) {
         val existingBytes = if (tempFile.exists()) tempFile.length() else 0L
 
-        val url = URL(source.url)
-        val connection = url.openConnection() as HttpURLConnection
-        connection.setRequestProperty("User-Agent", "CyberDiviner/10.1")
+        val requestBuilder = Request.Builder()
+            .url(source.url)
+            .header("User-Agent", "CyberDiviner/12.3")
 
         if (source.requiresAuth && !hfToken.isNullOrBlank()) {
-            connection.setRequestProperty("Authorization", "Bearer $hfToken")
+            requestBuilder.header("Authorization", "Bearer $hfToken")
         }
 
         if (existingBytes > 0) {
-            connection.setRequestProperty("Range", "bytes=$existingBytes-")
+            requestBuilder.header("Range", "bytes=$existingBytes-")
             Log.d(TAG, "Resuming from byte $existingBytes")
         }
 
-        connection.instanceFollowRedirects = true
-        connection.connectTimeout = 30_000
-        connection.readTimeout = 60_000
-        connection.connect()
-
-        val responseCode = connection.responseCode
-        if (responseCode !in 200..299 && responseCode != 206) {
-            connection.disconnect()
-            throw Exception("HTTP $responseCode: ${connection.responseMessage}")
-        }
-
-        val variant = selectedVariant()
-        val totalBytes = if (responseCode == 206) {
-            val contentRange = connection.getHeaderField("Content-Range")
-            contentRange?.substringAfter("/")?.toLongOrNull() ?: variant.sizeBytes
-        } else {
-            connection.contentLengthLong.takeIf { it > 0 } ?: variant.sizeBytes
-        }
-
-        val inputStream = BufferedInputStream(connection.inputStream, 8192)
-        val outputStream = FileOutputStream(tempFile, existingBytes > 0)
+        val call = downloadClient.newCall(requestBuilder.build())
+        activeCall = call
 
         try {
-            copyStream(inputStream, outputStream, existingBytes, totalBytes, source.name)
+            call.execute().use { response ->
+                val responseCode = response.code
+                if (responseCode == 416 && existingBytes > 0 && allowRetryOn416) {
+                    Log.w(TAG, "HTTP 416 on resume ($existingBytes bytes), restarting fresh")
+                    tempFile.delete()
+                    downloadFromSource(source, hfToken, allowRetryOn416 = false)
+                    return
+                }
+
+                if (responseCode !in 200..299 && responseCode != 206) {
+                    throw Exception("HTTP $responseCode: ${response.message}")
+                }
+
+                val isResuming = responseCode == 206 && existingBytes > 0
+                val startBytes = if (isResuming) existingBytes else 0L
+
+                val variant = selectedVariant()
+                val body = response.body ?: throw Exception("Empty response body")
+                val totalBytes = if (isResuming) {
+                    val contentRange = response.header("Content-Range")
+                    contentRange?.substringAfter("/")?.toLongOrNull()
+                        ?: (body.contentLength().takeIf { it > 0 }?.let { startBytes + it })
+                        ?: variant.sizeBytes
+                } else {
+                    body.contentLength().takeIf { it > 0 } ?: variant.sizeBytes
+                }
+
+                val inputStream = BufferedInputStream(body.byteStream(), 8192)
+                val outputStream = FileOutputStream(tempFile, isResuming)
+
+                try {
+                    copyStream(inputStream, outputStream, startBytes, totalBytes, source.name)
+                } finally {
+                    outputStream.flush()
+                    outputStream.close()
+                    inputStream.close()
+                }
+            }
         } finally {
-            outputStream.flush()
-            outputStream.close()
-            inputStream.close()
-            connection.disconnect()
+            activeCall = null
         }
 
         val finalSize = tempFile.length()
         if (finalSize < 100_000_000) {
+            tempFile.delete()
             throw Exception("文件过小 (${finalSize} bytes)，可能不是完整模型")
         }
 
@@ -424,5 +472,6 @@ class ModelManager(private val context: Context) {
 
     fun cancelDownload() {
         cancelled = true
+        activeCall?.cancel()
     }
 }

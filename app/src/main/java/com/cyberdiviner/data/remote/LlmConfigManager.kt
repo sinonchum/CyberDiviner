@@ -91,6 +91,28 @@ class LlmConfigManager(private val context: Context) {
         context.dataStore.edit { it[KEY_VISION_LLM_ENABLED] = enabled }
     }
 
+    /**
+     * Populate default provider settings only when keys have not yet been saved.
+     * Never overwrites user-configured values across app restarts.
+     */
+    suspend fun initializeDefaultsIfUnset(
+        defaultBaseUrl: String,
+        defaultModelId: String,
+        defaultProvider: LlmProvider
+    ) {
+        context.dataStore.edit { prefs ->
+            if (prefs[KEY_BASE_URL].isNullOrBlank()) {
+                prefs[KEY_BASE_URL] = defaultBaseUrl
+            }
+            if (prefs[KEY_MODEL_ID].isNullOrBlank()) {
+                prefs[KEY_MODEL_ID] = defaultModelId
+            }
+            if (prefs[KEY_PROVIDER].isNullOrBlank()) {
+                prefs[KEY_PROVIDER] = defaultProvider.name
+            }
+        }
+    }
+
     // ── Config builder ──────────────────────────────────────────────────────
 
     /**
@@ -98,12 +120,12 @@ class LlmConfigManager(private val context: Context) {
      * Returns null if API key is not set.
      */
     suspend fun buildConfig(systemPrompt: String? = null): LlmConfig? {
-        val key = apiKey.first()
+        val key = apiKey.first().trim()
         if (key.isBlank()) return null
 
         val providerName = provider.first()
-        val model = modelId.first()
-        val base = baseUrl.first().ifBlank { null }
+        val model = modelId.first().trim().ifBlank { "deepseek-chat" }
+        val base = baseUrl.first().trim().ifBlank { null }
         val temp = temperature.first()
 
         val llmProvider = try {

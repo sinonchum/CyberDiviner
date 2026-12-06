@@ -28,9 +28,11 @@ class CyberDivinerApp : Application() {
     private fun initializeDefaults() {
         val configManager = LlmConfigManager(this)
         appScope.launch {
-            configManager.setBaseUrl(DEFAULT_BASE_URL)
-            configManager.setModelId(DEFAULT_MODEL_ID)
-            configManager.setProvider(LlmProvider.OPENAI_COMPATIBLE)
+            configManager.initializeDefaultsIfUnset(
+                defaultBaseUrl = DEFAULT_BASE_URL,
+                defaultModelId = DEFAULT_MODEL_ID,
+                defaultProvider = LlmProvider.OPENAI_COMPATIBLE
+            )
         }
     }
 

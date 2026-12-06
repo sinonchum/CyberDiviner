@@ -1,6 +1,7 @@
 package com.cyberdiviner.ui.config
 import com.cyberdiviner.ui.theme.*
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -19,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cyberdiviner.data.model.InferenceMode
 import com.cyberdiviner.data.remote.LlmConfigManager
+import com.cyberdiviner.data.remote.LlmProvider
 import com.cyberdiviner.engine.offline.GemmaEngine
 import com.cyberdiviner.engine.offline.ModelManager
 import com.cyberdiviner.ui.shared.CyberButton
@@ -30,6 +32,20 @@ import android.content.Intent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 
+private data class ApiPreset(
+    val label: String,
+    val baseUrl: String,
+    val modelId: String,
+    val provider: LlmProvider
+)
+
+private val API_PRESETS = listOf(
+    ApiPreset("DeepSeek", "https://api.deepseek.com", "deepseek-chat", LlmProvider.OPENAI_COMPATIBLE),
+    ApiPreset("Mistral", "https://api.mistral.ai/v1", "mistral-small-latest", LlmProvider.OPENAI_COMPATIBLE),
+    ApiPreset("OpenAI", "https://api.openai.com/v1", "gpt-4o-mini", LlmProvider.OPENAI),
+    ApiPreset("Anthropic", "https://api.anthropic.com/v1", "claude-sonnet-4-20250514", LlmProvider.ANTHROPIC)
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConfigScreen(onBack: () -> Unit) {
@@ -40,6 +56,8 @@ fun ConfigScreen(onBack: () -> Unit) {
 
     val savedApiKey by configManager.apiKey.collectAsState(initial = "")
     val savedBaseUrl by configManager.baseUrl.collectAsState(initial = "")
+    val savedModelId by configManager.modelId.collectAsState(initial = "")
+    val savedProvider by configManager.provider.collectAsState(initial = LlmProvider.OPENAI_COMPATIBLE.name)
     val savedInferenceMode by configManager.inferenceMode.collectAsState(initial = "AUTO")
     val savedOfflineModelVariant by configManager.offlineModelVariant.collectAsState(initial = "BASE_GEMMA_3_1B")
     val savedOfflineModelEnabled by configManager.offlineModelEnabled.collectAsState(initial = false)
@@ -47,6 +65,16 @@ fun ConfigScreen(onBack: () -> Unit) {
 
     var apiKey by remember(savedApiKey) { mutableStateOf(savedApiKey) }
     var baseUrl by remember(savedBaseUrl) { mutableStateOf(savedBaseUrl) }
+    var modelId by remember(savedModelId) { mutableStateOf(savedModelId) }
+    var selectedProvider by remember(savedProvider) {
+        mutableStateOf(
+            try {
+                LlmProvider.valueOf(savedProvider)
+            } catch (_: Exception) {
+                LlmProvider.OPENAI_COMPATIBLE
+            }
+        )
+    }
     var saved by remember { mutableStateOf(false) }
     var inferenceMode by remember(savedInferenceMode) { mutableStateOf(InferenceMode.fromName(savedInferenceMode)) }
     var offlineModelVariant by remember(savedOfflineModelVariant) {
@@ -90,8 +118,57 @@ fun ConfigScreen(onBack: () -> Unit) {
                 letterSpacing = 4.sp,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(bottom = 18.dp)
+                    .padding(bottom = 14.dp)
             )
+
+            // Quick Provider Presets
+            Text(
+                text = "PROVIDER PRESET",
+                color = GrayBody,
+                fontFamily = MonoFontFamily,
+                fontSize = 12.sp,
+                letterSpacing = 2.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                API_PRESETS.forEach { preset ->
+                    val isSelected = baseUrl.trim().trimEnd('/').equals(
+                        preset.baseUrl.trimEnd('/'),
+                        ignoreCase = true
+                    )
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .background(if (isSelected) CyberWhite else CyberBlack)
+                            .border(1.dp, if (isSelected) CyberWhite else GrayBorder)
+                            .clickable {
+                                baseUrl = preset.baseUrl
+                                modelId = preset.modelId
+                                selectedProvider = preset.provider
+                                saved = false
+                            }
+                            .padding(vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = preset.label,
+                            color = if (isSelected) CyberBlack else CyberWhite,
+                            fontFamily = MonoFontFamily,
+                            fontSize = 11.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
 
             // API Key field
             Text(
@@ -172,6 +249,11 @@ fun ConfigScreen(onBack: () -> Unit) {
                 value = baseUrl,
                 onValueChange = {
                     baseUrl = it
+                    selectedProvider = if (it.contains("anthropic.com", ignoreCase = true)) {
+                        LlmProvider.ANTHROPIC
+                    } else {
+                        LlmProvider.OPENAI_COMPATIBLE
+                    }
                     saved = false
                 },
                 modifier = Modifier.fillMaxWidth(),
@@ -184,6 +266,60 @@ fun ConfigScreen(onBack: () -> Unit) {
                     cursorColor = CyberWhite
                 )
             )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Model field
+            Text(
+                text = "MODEL",
+                color = GrayBody,
+                fontFamily = MonoFontFamily,
+                fontSize = 12.sp,
+                letterSpacing = 2.sp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 8.dp)
+            )
+
+            OutlinedTextField(
+                value = modelId,
+                onValueChange = {
+                    modelId = it
+                    saved = false
+                },
+                modifier = Modifier.fillMaxWidth(),
+                placeholder = {
+                    Text(
+                        text = "deepseek-chat / mistral-small-latest",
+                        color = GrayCaption,
+                        fontFamily = MonoFontFamily,
+                        fontSize = 13.sp
+                    )
+                },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = CyberWhite,
+                    unfocusedTextColor = CyberWhite,
+                    focusedBorderColor = GrayBorder,
+                    unfocusedBorderColor = GrayBorder,
+                    cursorColor = CyberWhite,
+                    focusedPlaceholderColor = GrayCaption,
+                    unfocusedPlaceholderColor = GrayCaption
+                )
+            )
+
+            if (baseUrl.contains("mistral.ai", ignoreCase = true)) {
+                Text(
+                    text = "Mistral 常用模型: mistral-small-latest / mistral-medium-latest / mistral-large-latest",
+                    color = GrayCaption,
+                    fontFamily = MonoFontFamily,
+                    fontSize = 10.sp,
+                    lineHeight = 14.sp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 6.dp)
+                )
+            }
 
             Spacer(modifier = Modifier.height(14.dp))
 
@@ -565,8 +701,17 @@ fun ConfigScreen(onBack: () -> Unit) {
                 text = "SAVE",
                 onClick = {
                     scope.launch {
-                        configManager.setApiKey(apiKey)
-                        configManager.setBaseUrl(baseUrl)
+                        val trimmedBaseUrl = baseUrl.trim()
+                        val trimmedModelId = modelId.trim()
+                        val resolvedProvider = if (trimmedBaseUrl.contains("anthropic.com", ignoreCase = true)) {
+                            LlmProvider.ANTHROPIC
+                        } else {
+                            selectedProvider
+                        }
+                        configManager.setApiKey(apiKey.trim())
+                        configManager.setBaseUrl(trimmedBaseUrl)
+                        configManager.setModelId(trimmedModelId)
+                        configManager.setProvider(resolvedProvider)
                         configManager.setInferenceMode(inferenceMode.name)
                         saved = true
                     }
